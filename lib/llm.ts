@@ -39,6 +39,48 @@ function extractErrorStatus(err: Error): number | undefined {
   return typeof raw === "number" ? raw : undefined;
 }
 
+interface SdkErrorRule {
+  statuses: ReadonlyArray<number>;
+  pattern: RegExp;
+  build: (status: number | undefined) => LlmError;
+}
+
+const SDK_ERROR_RULES: ReadonlyArray<SdkErrorRule> = [
+  {
+    statuses: [401, 403],
+    pattern: /api key not valid|api_key_invalid|permission denied|unauthenticated/i,
+    build: () => new LlmError("Model authentication failed on the server. Verify GEMINI_API_KEY.", 502, false),
+  },
+  {
+    statuses: [429],
+    pattern: /quota|rate limit|resource_exhausted/i,
+    build: () => new LlmError("Model rate limit or quota reached. Wait a moment and retry.", 429, true),
+  },
+  {
+    statuses: [404],
+    pattern: /model.*not found|not supported/i,
+    build: () =>
+      new LlmError("Configured GEMINI_MODEL is unavailable. Try setting GEMINI_MODEL=gemini-3.5-flash-lite.", 502, false),
+  },
+  {
+    statuses: [400],
+    pattern: /invalid_argument|bad request/i,
+    build: () =>
+      new LlmError("Model rejected the request (400). Verify GEMINI_API_KEY and GEMINI_MODEL on the server.", 502, false),
+  },
+  {
+    statuses: [500, 502, 503, 504],
+    pattern: /unavailable|overloaded|high demand|internal error/i,
+    build: (status) =>
+      new LlmError(`The Gemini model service is temporarily busy (${status ?? 503}). Please retry.`, 503, true),
+  },
+  {
+    statuses: [],
+    pattern: /fetch failed|econnreset|enotfound|etimedout|network/i,
+    build: () => new LlmError("Network error reaching the Gemini API from the server. Please retry.", 502, true),
+  },
+];
+
 function classifySdkError(err: unknown): LlmError {
   if (err instanceof LlmError) return err;
 
@@ -48,57 +90,18 @@ function classifySdkError(err: unknown): LlmError {
   }
 
   const status = extractErrorStatus(err);
-  console.error("[llm] Gemini SDK error:", {
-    name: err.name,
-    status: status ?? null,
-    message: err.message.slice(0, 300),
-  });
+  console.error("[llm] Gemini SDK error:", { name: err.name, status: status ?? null, message: err.message.slice(0, 300) });
 
   if (err.name === "AbortError" || /timed? out|aborted/i.test(err.message)) {
     return new LlmError("The planning model timed out after 45 seconds. Please retry.", 504, true);
   }
-  if (
-    status === 401 ||
-    status === 403 ||
-    /api key not valid|api_key_invalid|permission denied|unauthenticated/i.test(err.message)
-  ) {
-    return new LlmError("Model authentication failed on the server. Verify GEMINI_API_KEY.", 502, false);
-  }
-  if (status === 429 || /quota|rate limit|resource_exhausted/i.test(err.message)) {
-    return new LlmError("Model rate limit or quota reached. Wait a moment and retry.", 429, true);
-  }
-  if (status === 404 || /model.*not found|not supported/i.test(err.message)) {
-    return new LlmError(
-      "Configured GEMINI_MODEL is unavailable. Try setting GEMINI_MODEL=gemini-3.5-flash-lite.",
-      502,
-      false,
-    );
-  }
-  if (status === 400 || /invalid_argument|bad request/i.test(err.message)) {
-    return new LlmError(
-      "Model rejected the request (400). Verify GEMINI_API_KEY and GEMINI_MODEL on the server.",
-      502,
-      false,
-    );
-  }
-  if (
-    status === 500 ||
-    status === 502 ||
-    status === 503 ||
-    status === 504 ||
-    /unavailable|overloaded|high demand|internal error/i.test(err.message)
-  ) {
-    return new LlmError(
-      `The Gemini model service is temporarily busy (${status ?? 503}). Please retry.`,
-      503,
-      true,
-    );
-  }
-  if (/fetch failed|econnreset|enotfound|etimedout|network/i.test(err.message)) {
-    return new LlmError("Network error reaching the Gemini API from the server. Please retry.", 502, true);
-  }
 
-  return new LlmError("The planning model returned an unexpected error. Please retry.", 502, true);
+  const matched = SDK_ERROR_RULES.find(
+    (rule) => (status !== undefined && rule.statuses.includes(status)) || rule.pattern.test(err.message),
+  );
+  return matched
+    ? matched.build(status)
+    : new LlmError("The planning model returned an unexpected error. Please retry.", 502, true);
 }
 
 async function callOnce<T>(params: {

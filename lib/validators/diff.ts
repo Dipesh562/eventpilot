@@ -90,6 +90,63 @@ function diffCollection<T>(
   return changes;
 }
 
+function scheduleDiffConfig(prev: Draft, next: Draft): CollectionDiffConfig<Draft["schedule"][number]> {
+  return {
+    prevItems: prev.schedule,
+    nextItems: next.schedule,
+    getKey: (s) => s.id,
+    isChanged: (a, b) =>
+      a.start !== b.start ||
+      a.end !== b.end ||
+      a.activity !== b.activity ||
+      a.location !== b.location ||
+      a.ownerRole !== b.ownerRole,
+    addedWhat: (s, id) => `Added schedule ${id} (${s.activity})`,
+    updatedWhat: (s, id) => `Schedule ${id} (${s.activity})`,
+    removedWhat: (s, id) => `Removed schedule ${id} (${s.activity})`,
+    missingLabel: "Not scheduled",
+    formatItem: (s) => `${s.start}–${s.end} · ${s.location} (${s.ownerRole})`,
+    preferredAreas: ["schedule", "safety", "crowd"],
+  };
+}
+
+function budgetDiffConfig(prev: Draft, next: Draft): CollectionDiffConfig<Draft["budget"][number]> {
+  return {
+    prevItems: prev.budget,
+    nextItems: next.budget,
+    getKey: (b) => b.id,
+    isChanged: (a, b) =>
+      a.category !== b.category ||
+      a.item !== b.item ||
+      a.quantity !== b.quantity ||
+      a.unitCost !== b.unitCost,
+    addedWhat: (b, id) => `Added budget ${id} (${b.item})`,
+    updatedWhat: (b, id) => `Budget ${id} (${b.item})`,
+    removedWhat: (b, id) => `Removed budget ${id} (${b.item})`,
+    missingLabel: "Not included",
+    formatItem: formatBudgetLineSummary,
+    preferredAreas: ["budget", "safety", "logistics"],
+  };
+}
+
+function checklistDiffConfig(prev: Draft, next: Draft): CollectionDiffConfig<Draft["checklist"][number]> {
+  return {
+    prevItems: prev.checklist,
+    nextItems: next.checklist,
+    getKey: (c) => c.taskId,
+    isChanged: (a, b) =>
+      a.action !== b.action ||
+      a.ownerRole !== b.ownerRole ||
+      a.daysBeforeEvent !== b.daysBeforeEvent,
+    addedWhat: (_c, taskId) => `Added checklist ${taskId}`,
+    updatedWhat: (_c, taskId) => `Checklist ${taskId}`,
+    removedWhat: (_c, taskId) => `Removed checklist ${taskId}`,
+    missingLabel: "Missing",
+    formatItem: (c) => `${c.action} (${c.ownerRole}, ${c.daysBeforeEvent}d before)`,
+    preferredAreas: ["checklist", "tasks"],
+  };
+}
+
 /** Computes exact deterministic schedule, budget, and checklist diffs between two draft versions. */
 export function diffDrafts(
   prev: Draft,
@@ -101,69 +158,9 @@ export function diffDrafts(
   const nextId = (): string => `C${round}-${seq++}`;
 
   return [
-    ...diffCollection(
-      {
-        prevItems: prev.schedule,
-        nextItems: next.schedule,
-        getKey: (s) => s.id,
-        isChanged: (a, b) =>
-          a.start !== b.start ||
-          a.end !== b.end ||
-          a.activity !== b.activity ||
-          a.location !== b.location ||
-          a.ownerRole !== b.ownerRole,
-        addedWhat: (s, id) => `Added schedule ${id} (${s.activity})`,
-        updatedWhat: (s, id) => `Schedule ${id} (${s.activity})`,
-        removedWhat: (s, id) => `Removed schedule ${id} (${s.activity})`,
-        missingLabel: "Not scheduled",
-        formatItem: (s) => `${s.start}–${s.end} · ${s.location} (${s.ownerRole})`,
-        preferredAreas: ["schedule", "safety", "crowd"],
-      },
-      round,
-      issues,
-      nextId,
-    ),
-    ...diffCollection(
-      {
-        prevItems: prev.budget,
-        nextItems: next.budget,
-        getKey: (b) => b.id,
-        isChanged: (a, b) =>
-          a.category !== b.category ||
-          a.item !== b.item ||
-          a.quantity !== b.quantity ||
-          a.unitCost !== b.unitCost,
-        addedWhat: (b, id) => `Added budget ${id} (${b.item})`,
-        updatedWhat: (b, id) => `Budget ${id} (${b.item})`,
-        removedWhat: (b, id) => `Removed budget ${id} (${b.item})`,
-        missingLabel: "Not included",
-        formatItem: formatBudgetLineSummary,
-        preferredAreas: ["budget", "safety", "logistics"],
-      },
-      round,
-      issues,
-      nextId,
-    ),
-    ...diffCollection(
-      {
-        prevItems: prev.checklist,
-        nextItems: next.checklist,
-        getKey: (c) => c.taskId,
-        isChanged: (a, b) =>
-          a.action !== b.action ||
-          a.ownerRole !== b.ownerRole ||
-          a.daysBeforeEvent !== b.daysBeforeEvent,
-        addedWhat: (_c, taskId) => `Added checklist ${taskId}`,
-        updatedWhat: (_c, taskId) => `Checklist ${taskId}`,
-        removedWhat: (_c, taskId) => `Removed checklist ${taskId}`,
-        missingLabel: "Missing",
-        formatItem: (c) => `${c.action} (${c.ownerRole}, ${c.daysBeforeEvent}d before)`,
-        preferredAreas: ["checklist", "tasks"],
-      },
-      round,
-      issues,
-      nextId,
-    ),
+    ...diffCollection(scheduleDiffConfig(prev, next), round, issues, nextId),
+    ...diffCollection(budgetDiffConfig(prev, next), round, issues, nextId),
+    ...diffCollection(checklistDiffConfig(prev, next), round, issues, nextId),
   ];
 }
 

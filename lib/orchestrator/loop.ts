@@ -122,6 +122,78 @@ async function executeRepairRound(params: {
   }
 }
 
+interface LoopMutableState {
+  draft: Draft;
+  ruleResult: ReturnType<typeof runCodeChecks>;
+  activeAiIssues: Issue[];
+  criticSucceeded: boolean;
+  lastError?: StepError;
+  resolvedIssueIds: Set<string>;
+  changes: Change[];
+  notes: string[];
+  repairRounds: number;
+  combinedIssues: Issue[];
+}
+
+async function runSingleRepairCycle(
+  state: LoopMutableState,
+  ctx: { input: EventInput; plan: MastermindPlan; today: string; callAgent: AgentCaller; pushEvent: PushEventFn; signal?: AbortSignal },
+): Promise<boolean> {
+  const nextRound = state.repairRounds + 1;
+  const repairOutcome = await executeRepairRound({
+    round: nextRound,
+    input: ctx.input,
+    plan: ctx.plan,
+    draft: state.draft,
+    issues: state.combinedIssues,
+    callAgent: ctx.callAgent,
+    pushEvent: ctx.pushEvent,
+    signal: ctx.signal,
+  });
+
+  if (!repairOutcome.ok) {
+    state.lastError = repairOutcome.error;
+    return false;
+  }
+
+  state.repairRounds = nextRound;
+  state.draft = repairOutcome.nextDraft;
+  state.changes.push(...repairOutcome.roundChanges);
+  state.notes.push(...repairOutcome.notes);
+
+  state.ruleResult = runCodeChecks(ctx.input, ctx.plan, state.draft, ctx.today);
+  ctx.pushEvent(
+    "Code Rules",
+    state.ruleResult.hasCritical ? "warning" : "done",
+    `Re-check: ${state.ruleResult.passedCount} of ${state.ruleResult.totalCount} deterministic checks passed.`,
+  );
+
+  const recheck = await runCriticStep({
+    input: ctx.input,
+    plan: ctx.plan,
+    draft: state.draft,
+    ruleIssues: state.ruleResult.issues,
+    previousAiIssues: state.activeAiIssues,
+    callAgent: ctx.callAgent,
+    pushEvent: ctx.pushEvent,
+    isRecheck: true,
+    signal: ctx.signal,
+  });
+
+  state.criticSucceeded = recheck.ok;
+  if (!recheck.ok) {
+    state.lastError = recheck.error;
+    state.combinedIssues = [...state.ruleResult.issues, ...state.activeAiIssues];
+    return false;
+  }
+
+  state.lastError = undefined;
+  for (const id of recheck.newlyResolvedIds) state.resolvedIssueIds.add(id);
+  state.activeAiIssues = recheck.activeAiIssues;
+  state.combinedIssues = [...state.ruleResult.issues, ...state.activeAiIssues];
+  return true;
+}
+
 /** Runs code rules, Devil's Advocate review, and up to MAX_REPAIR_ROUNDS targeted fixes. */
 export async function runAuditAndRepairLoop(params: {
   input: EventInput;
@@ -137,20 +209,18 @@ export async function runAuditAndRepairLoop(params: {
   signal?: AbortSignal;
 }): Promise<OrchestrationResult> {
   const { input, plan, today, feasibility, callAgent, pushEvent, timeline, signal } = params;
-  let draft = params.initialDraft;
-
-  let ruleResult = runCodeChecks(input, plan, draft, today);
+  const initialRules = runCodeChecks(input, plan, params.initialDraft, today);
   pushEvent(
     "Code Rules",
-    ruleResult.hasCritical ? "warning" : "done",
-    `${ruleResult.passedCount} of ${ruleResult.totalCount} deterministic checks passed.`,
+    initialRules.hasCritical ? "warning" : "done",
+    `${initialRules.passedCount} of ${initialRules.totalCount} deterministic checks passed.`,
   );
 
   const initialCritic = await runCriticStep({
     input,
     plan,
-    draft,
-    ruleIssues: ruleResult.issues,
+    draft: params.initialDraft,
+    ruleIssues: initialRules.issues,
     previousAiIssues: [],
     callAgent,
     pushEvent,
@@ -158,86 +228,37 @@ export async function runAuditAndRepairLoop(params: {
     signal,
   });
 
-  let activeAiIssues = initialCritic.activeAiIssues;
-  let criticSucceeded = initialCritic.ok;
-  let lastError = initialCritic.error;
-
-  const resolvedIssueIds = new Set<string>();
-  const changes: Change[] = [...(params.initialChanges ?? [])];
-  const notes: string[] = [...(params.initialNotes ?? [])];
-  let repairRounds = 0;
-  let combinedIssues: Issue[] = [...ruleResult.issues, ...activeAiIssues];
+  const state: LoopMutableState = {
+    draft: params.initialDraft,
+    ruleResult: initialRules,
+    activeAiIssues: initialCritic.activeAiIssues,
+    criticSucceeded: initialCritic.ok,
+    lastError: initialCritic.error,
+    resolvedIssueIds: new Set<string>(),
+    changes: [...(params.initialChanges ?? [])],
+    notes: [...(params.initialNotes ?? [])],
+    repairRounds: 0,
+    combinedIssues: [...initialRules.issues, ...initialCritic.activeAiIssues],
+  };
 
   while (
-    combinedIssues.some((issue) => issue.severity === "critical") &&
-    repairRounds < MAX_REPAIR_ROUNDS
+    state.combinedIssues.some((issue) => issue.severity === "critical") &&
+    state.repairRounds < MAX_REPAIR_ROUNDS
   ) {
-    const nextRound = repairRounds + 1;
-    const repairOutcome = await executeRepairRound({
-      round: nextRound,
-      input,
-      plan,
-      draft,
-      issues: combinedIssues,
-      callAgent,
-      pushEvent,
-      signal,
-    });
-
-    if (!repairOutcome.ok) {
-      lastError = repairOutcome.error;
-      break;
-    }
-
-    repairRounds = nextRound;
-    draft = repairOutcome.nextDraft;
-    changes.push(...repairOutcome.roundChanges);
-    notes.push(...repairOutcome.notes);
-
-    ruleResult = runCodeChecks(input, plan, draft, today);
-    pushEvent(
-      "Code Rules",
-      ruleResult.hasCritical ? "warning" : "done",
-      `Re-check: ${ruleResult.passedCount} of ${ruleResult.totalCount} deterministic checks passed.`,
-    );
-
-    const recheck = await runCriticStep({
-      input,
-      plan,
-      draft,
-      ruleIssues: ruleResult.issues,
-      previousAiIssues: activeAiIssues,
-      callAgent,
-      pushEvent,
-      isRecheck: true,
-      signal,
-    });
-
-    criticSucceeded = recheck.ok;
-    if (!recheck.ok) {
-      lastError = recheck.error;
-      combinedIssues = [...ruleResult.issues, ...activeAiIssues];
-      break;
-    }
-
-    lastError = undefined;
-    for (const id of recheck.newlyResolvedIds) {
-      resolvedIssueIds.add(id);
-    }
-    activeAiIssues = recheck.activeAiIssues;
-    combinedIssues = [...ruleResult.issues, ...activeAiIssues];
+    const keepGoing = await runSingleRepairCycle(state, { input, plan, today, callAgent, pushEvent, signal });
+    if (!keepGoing) break;
   }
 
   const status = determinePlanStatus({
     feasible: true,
-    remainingIssues: combinedIssues,
-    criticSucceeded,
+    remainingIssues: state.combinedIssues,
+    criticSucceeded: state.criticSucceeded,
   });
 
   pushEvent(
     "System",
     status === "Checks passed" ? "done" : "warning",
-    `Finished: ${status} (${ruleResult.passedCount} of ${ruleResult.totalCount} code checks passed).`,
+    `Finished: ${status} (${state.ruleResult.passedCount} of ${state.ruleResult.totalCount} code checks passed).`,
   );
 
   return {
@@ -246,18 +267,18 @@ export async function runAuditAndRepairLoop(params: {
     status,
     feasibility,
     plan,
-    draft,
-    checks: ruleResult.checks,
-    passedCount: ruleResult.passedCount,
-    totalCount: ruleResult.totalCount,
-    issues: combinedIssues,
-    resolvedIssueIds: Array.from(resolvedIssueIds),
-    changes,
-    repairRounds,
-    notes,
-    criticSucceeded,
+    draft: state.draft,
+    checks: state.ruleResult.checks,
+    passedCount: state.ruleResult.passedCount,
+    totalCount: state.ruleResult.totalCount,
+    issues: state.combinedIssues,
+    resolvedIssueIds: Array.from(state.resolvedIssueIds),
+    changes: state.changes,
+    repairRounds: state.repairRounds,
+    notes: state.notes,
+    criticSucceeded: state.criticSucceeded,
     timeline,
-    error: lastError,
+    error: state.lastError,
   };
 }
 
