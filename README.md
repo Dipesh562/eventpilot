@@ -4,7 +4,7 @@
 > **Three agents. One reliable event plan.**
 
 - **Live Demo:** [https://eventpilot-henna-seven.vercel.app](https://eventpilot-henna-seven.vercel.app)
-- **Repository:** [Dipesh562/EventPilot-AI](https://github.com/Dipesh562/EventPilot-AI)
+- **Repository:** [Dipesh562/eventpilot](https://github.com/Dipesh562/eventpilot)
 - **Tech Stack:** Next.js 16 (App Router) · React 19 · TypeScript (strict) · Tailwind CSS v4 · Zod v4 · Gemini (`@google/genai`, `gemini-3.5-flash-lite`) · Vitest
 
 ---
@@ -146,8 +146,8 @@ flowchart LR
 ### Run Locally
 
 ```bash
-git clone https://github.com/Dipesh562/EventPilot-AI.git
-cd EventPilot-AI
+git clone https://github.com/Dipesh562/eventpilot.git
+cd eventpilot
 npm install
 cp .env.example .env.local
 # Edit .env.local and set GEMINI_API_KEY (keep GEMINI_MODEL=gemini-3.5-flash-lite)
